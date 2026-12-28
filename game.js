@@ -269,18 +269,22 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Crash-test dummy — an articulated yellow figure built from shaded balls and
-  // capsule limbs, projected with the same camera and painter-sorted.
+  // Crash-test dummy — a proper articulated 3D model (head, torso, pelvis,
+  // thighs, shins, feet, arms, hands) built from shaded spheres and capsules,
+  // projected with the same camera and painter-sorted far-to-near. It wobbles,
+  // tips over and springs back when you bump it.
   // ---------------------------------------------------------------------------
   const DUMMY_PAL = {
-    body: { light: '#ffe391', base: '#f7c03c', dark: '#cf9222', edge: '#40331a' },
-    joint: { light: '#6d7482', base: '#3c414b', dark: '#22252b', edge: '#17191d' },
-    boot: { light: '#5b6270', base: '#353a43', dark: '#1d2025', edge: '#131519' }
+    body: { light: '#ffe391', base: '#f7c03c', dark: '#cf9222', edge: '#40331a', spec: 'rgba(255,255,255,0.45)' },
+    joint: { light: '#b7c0c9', base: '#8a939d', dark: '#4a525b', edge: '#17191d', spec: 'rgba(255,255,255,0.40)' },
+    boot: { light: '#9aa3ae', base: '#5f6670', dark: '#2a3036', edge: '#111418', spec: 'rgba(255,255,255,0.35)' },
+    visor: { base: '#0f1319', edge: '#07090e' },
+    eye: { base: '#6fd6ff', edge: '#2d7ea6' }
   };
-  const dummy = { leanX: 0, leanZ: 0, velX: 0, velZ: 0, lastHit: -10 };
+  const dummy = { leanX: 0, leanZ: 0, velX: 0, velZ: 0, lastHit: -10, fallDirX: 0, fallDirZ: 1, fall: 0 };
   const parts = [];
 
-  // Dummy-local -> world, applying the small lean around the feet.
+  // Dummy-local -> world, shearing by the lean so the whole figure tips over.
   function dw(ux, uy, uz) {
     return [DUMMY.x + ux + dummy.leanX * uy, uy, DUMMY.z + uz + dummy.leanZ * uy];
   }
@@ -292,9 +296,10 @@
     return d > 0.0001 ? dz / d : 0;
   }
 
-  function drawBall(sx, sy, r, palName) {
+  // Shaded sphere with a specular highlight.
+  function drawBall(sx, sy, r, palName, specular) {
     const p = DUMMY_PAL[palName];
-    const g = ctx.createRadialGradient(sx - r * 0.36, sy - r * 0.42, r * 0.06, sx, sy, r * 1.05);
+    const g = ctx.createRadialGradient(sx - r * 0.35, sy - r * 0.45, r * 0.05, sx, sy, r * 1.05);
     g.addColorStop(0, p.light);
     g.addColorStop(0.5, p.base);
     g.addColorStop(1, p.dark);
@@ -302,86 +307,70 @@
     ctx.arc(sx, sy, r, 0, TAU);
     ctx.fillStyle = g;
     ctx.fill();
-    ctx.lineWidth = Math.max(1.2, Math.min(4.5, r * 0.11));
+    if (specular) {
+      const sg = ctx.createRadialGradient(sx - r * 0.3, sy - r * 0.4, r * 0.02, sx - r * 0.22, sy - r * 0.28, r * 0.35);
+      sg.addColorStop(0, p.spec);
+      sg.addColorStop(0.55, 'rgba(255,255,255,0)');
+      ctx.beginPath(); ctx.arc(sx, sy, r, 0, TAU); ctx.fillStyle = sg; ctx.fill();
+    }
+    ctx.lineWidth = Math.max(1.2, Math.min(5, r * 0.12));
     ctx.strokeStyle = p.edge;
     ctx.stroke();
   }
 
-  function drawFace(sx, sy, r, facing) {
-    if (facing < 0.12) return;
-    const w = Math.max(0.24, facing);
-    const vw = r * 0.62 * w;
-    const vh = r * 0.23;
-    const vx = sx, vy = sy - r * 0.04;
-    ctx.beginPath();
-    ctx.ellipse(vx, vy, vw, vh, 0, 0, TAU);
-    ctx.fillStyle = '#24272d';
-    ctx.fill();
-    ctx.lineWidth = Math.max(1, r * 0.035);
-    ctx.strokeStyle = 'rgba(15,17,20,0.6)';
-    ctx.stroke();
-    // Bright sensor eyes
-    const ew = Math.max(1, vw * 0.24), eh = Math.max(1.2, vh * 0.4);
-    ctx.fillStyle = '#a9ecff';
-    ctx.beginPath();
-    ctx.ellipse(vx - vw * 0.39, vy, ew, eh, 0, 0, TAU);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(vx + vw * 0.39, vy, ew, eh, 0, 0, TAU);
-    ctx.fill();
-  }
-
-  function drawTarget(cx, cy, rx, ry) {
-    // Outer dark ring
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU);
-    ctx.fillStyle = '#282b31';
-    ctx.fill();
-    // Calibration quadrants (white / orange) clipped to an ellipse
-    ctx.save();
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx * 0.82, ry * 0.82, 0, 0, TAU);
-    ctx.clip();
-    ctx.fillStyle = '#fff6e4';
-    ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
-    ctx.fillStyle = '#ee7a33';
-    ctx.fillRect(cx - rx, cy - ry, rx, ry);
-    ctx.fillRect(cx, cy, rx, ry);
-    ctx.fillStyle = '#282b31';
-    ctx.fillRect(cx - rx * 0.035, cy - ry, rx * 0.07, ry * 2);
-    ctx.fillRect(cx - rx, cy - ry * 0.035, rx * 2, ry * 0.07);
-    ctx.restore();
-  }
-
-  function drawLimb(x1, y1, r1, x2, y2, r2, palName) {
+  // Shaded capsule between two projected points with elliptical end-caps and a
+  // specular band, giving a real 3D-cylinder read.
+  function drawCapsule(x1, y1, r1, x2, y2, r2, palName) {
     const p = DUMMY_PAL[palName];
-    const avgR = (r1 + r2) * 0.5;
     const dx = x2 - x1, dy = y2 - y1;
     const len = Math.hypot(dx, dy);
-    ctx.lineCap = 'round';
+    if (len < 0.001) return;
+    const avgR = (r1 + r2) * 0.5;
+
+    // Axis normal, oriented toward the upper-left light source.
+    let nx = -dy / len, ny = dx / len;
+    if (nx * -0.5 + ny * -0.866 < 0) { nx = -nx; ny = -ny; }
+
     // Dark contour
+    ctx.lineCap = 'round';
     ctx.strokeStyle = p.edge;
-    ctx.lineWidth = avgR * 2 + Math.max(1.5, Math.min(4.5, avgR * 0.13));
-    ctx.beginPath();
-    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-    ctx.stroke();
-    // Shaded body (cylindrical gradient lit from the upper-left)
-    let nx = 0, ny = -1;
-    if (len > 0.001) { nx = -dy / len; ny = dx / len; }
-    if (nx * -0.55 + ny * -0.83 < 0) { nx = -nx; ny = -ny; }
+    ctx.lineWidth = avgR * 2 + Math.max(1.5, Math.min(5, avgR * 0.12));
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+
+    // Shaded cylindrical body (light -> dark across the normal)
     const mx = (x1 + x2) * 0.5, my = (y1 + y2) * 0.5;
     const g = ctx.createLinearGradient(mx + nx * avgR, my + ny * avgR, mx - nx * avgR, my - ny * avgR);
     g.addColorStop(0, p.light);
-    g.addColorStop(0.46, p.base);
+    g.addColorStop(0.45, p.base);
     g.addColorStop(1, p.dark);
     ctx.strokeStyle = g;
     ctx.lineWidth = avgR * 2;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
-    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+
+    // Specular band along the lit side
+    const sg = ctx.createLinearGradient(mx + nx * avgR * 0.6, my + ny * avgR * 0.6, mx - nx * avgR * 0.2, my - ny * avgR * 0.2);
+    sg.addColorStop(0, p.spec);
+    sg.addColorStop(0.5, 'rgba(255,255,255,0)');
+    ctx.strokeStyle = sg;
+    ctx.lineWidth = Math.max(1.5, avgR * 0.45);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+
+    // End caps (elliptical, foreshortened by how side-on the capsule is)
+    const sideOn = Math.abs(dy) / len;              // 1 = vertical (cap edge-on), 0 = horizontal (cap face-on)
+    const squash = 0.3 + 0.7 * sideOn;
+    const drawCap = (cx, cy, r) => {
+      const cg = ctx.createRadialGradient(cx - r * 0.25, cy - r * 0.3, r * 0.04, cx, cy, r * 1.0);
+      cg.addColorStop(0, p.light);
+      cg.addColorStop(0.5, p.base);
+      cg.addColorStop(1, p.dark);
+      ctx.beginPath(); ctx.ellipse(cx, cy, r, r * squash, 0, 0, TAU); ctx.fillStyle = cg; ctx.fill();
+      ctx.lineWidth = Math.max(1, r * 0.08); ctx.strokeStyle = p.edge; ctx.stroke();
+    };
+    drawCap(x1, y1, r1);
+    drawCap(x2, y2, r2);
   }
 
-  function pushBall(w, r, palName, bias, facing) {
+  function pushBall(w, r, palName, bias, face) {
     camSpace(w[0], w[1], w[2], P0);
     const z = P0.z;
     if (z < NEAR + 0.12) return;
@@ -389,17 +378,13 @@
     const sx = W * 0.5 + P0.x * focal / z;
     const sy = H * 0.5 - P0.y * focal / z;
     if (rs < 0.35 || sx < -rs - 40 || sx > W + rs + 40 || sy < -rs - 40 || sy > H + rs + 40) return;
-    const isHead = facing !== undefined;
     parts.push({
       z: z - (bias || 0),
-      draw() {
-        drawBall(sx, sy, rs, palName);
-        if (isHead && rs > 3) drawFace(sx, sy, rs, facing);
-      }
+      draw() { drawBall(sx, sy, rs, palName, true); if (face !== undefined && rs > 3) drawFace(sx, sy, rs, face); }
     });
   }
 
-  function pushLimb(w1, w2, r, palName, bias, withTarget) {
+  function pushCapsule(w1, w2, r, palName, bias) {
     camSpace(w1[0], w1[1], w1[2], P0);
     camSpace(w2[0], w2[1], w2[2], P1);
     let x1 = P0.x, y1 = P0.y, z1 = P0.z;
@@ -410,38 +395,44 @@
       if (z1 < NEAR) { x1 += (x2 - x1) * t; y1 += (y2 - y1) * t; z1 = NEAR; }
       else { x2 += (x1 - x2) * t; y2 += (y1 - y2) * t; z2 = NEAR; }
     }
-    const r1 = Math.min(focal * r / Math.max(z1, NEAR), 520);
-    const r2 = Math.min(focal * r / Math.max(z2, NEAR), 520);
+    const r1 = Math.min(focal * r / Math.max(z1, NEAR), 700);
+    const r2 = Math.min(focal * r / Math.max(z2, NEAR), 700);
     const sx1 = W * 0.5 + x1 * focal / z1, sy1 = H * 0.5 - y1 * focal / z1;
     const sx2 = W * 0.5 + x2 * focal / z2, sy2 = H * 0.5 - y2 * focal / z2;
     const margin = Math.max(r1, r2) + 40;
     if ((sx1 < -margin && sx2 < -margin) || (sx1 > W + margin && sx2 > W + margin)) return;
     if ((sy1 < -margin && sy2 < -margin) || (sy1 > H + margin && sy2 > H + margin)) return;
-    const zMid = (z1 + z2) * 0.5;
-
-    let target = null;
-    if (withTarget) {
-      const cw = dw(0, 1.38, 0.272);
-      const facing = facingFactor(cw[0], cw[2]);
-      camSpace(cw[0], cw[1], cw[2], TMP);
-      if (facing > 0.12 && TMP.z > NEAR + 0.15) {
-        const tr = focal * 0.15 / TMP.z;
-        target = {
-          x: W * 0.5 + TMP.x * focal / TMP.z,
-          y: H * 0.5 - TMP.y * focal / TMP.z,
-          rx: tr * (0.22 + 0.78 * facing),
-          ry: tr
-        };
-      }
-    }
-
     parts.push({
-      z: zMid - (bias || 0),
-      draw() {
-        drawLimb(sx1, sy1, r1, sx2, sy2, r2, palName);
-        if (target) drawTarget(target.x, target.y, target.rx, target.ry);
-      }
+      z: (z1 + z2) * 0.5 - (bias || 0),
+      draw() { drawCapsule(sx1, sy1, r1, sx2, sy2, r2, palName); }
     });
+  }
+
+  // Visor face with glowing sensor eyes and a mouth slit.
+  function drawFace(sx, sy, r, facing) {
+    if (facing < 0.12) return;
+    const w = Math.max(0.22, facing);
+    const vw = r * 0.66 * w;
+    const vh = r * 0.26;
+    const vx = sx, vy = sy - r * 0.02;
+    // Dark visor
+    const vg = ctx.createRadialGradient(vx - vw * 0.3, vy - vh * 0.35, vw * 0.05, vx, vy, Math.max(vw, vh) * 1.1);
+    vg.addColorStop(0, DUMMY_PAL.visor.base);
+    vg.addColorStop(1, DUMMY_PAL.visor.edge);
+    ctx.beginPath(); ctx.ellipse(vx, vy, vw, vh, 0, 0, TAU); ctx.fillStyle = vg; ctx.fill();
+    ctx.lineWidth = Math.max(1, r * 0.05); ctx.strokeStyle = DUMMY_PAL.visor.edge; ctx.stroke();
+    // Eyes
+    const ew = Math.max(1.5, vw * 0.26), eh = Math.max(1.6, vh * 0.5);
+    ctx.fillStyle = DUMMY_PAL.eye.base;
+    ctx.beginPath(); ctx.ellipse(vx - vw * 0.37, vy, ew, eh, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(vx + vw * 0.37, vy, ew, eh, 0, 0, TAU); ctx.fill();
+    // Eye glint
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.beginPath(); ctx.ellipse(vx - vw * 0.37, vy - eh * 0.28, ew * 0.4, eh * 0.4, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(vx + vw * 0.37, vy - eh * 0.28, ew * 0.4, eh * 0.4, 0, 0, TAU); ctx.fill();
+    // Mouth slit
+    ctx.fillStyle = '#0b0e13';
+    ctx.beginPath(); ctx.ellipse(vx, vy + vh * 0.22, vw * 0.18, vh * 0.09, 0, 0, TAU); ctx.fill();
   }
 
   function drawDummyShadow() {
@@ -449,49 +440,53 @@
     if (P0.z < 0.45) return;
     const horiz = Math.hypot(camX - DUMMY.x, camZ - DUMMY.z);
     const squash = clamp(camY / Math.max(0.7, horiz), 0.1, 1.25);
-    const rx = focal * 0.64 / P0.z;
+    const rx = focal * 0.72 / P0.z;
     const ry = rx * squash;
     const sx = W * 0.5 + P0.x * focal / P0.z;
     const sy = H * 0.5 - P0.y * focal / P0.z;
-    ctx.fillStyle = 'rgba(30,56,30,0.20)';
+    ctx.fillStyle = 'rgba(30,56,30,0.22)';
     ctx.beginPath(); ctx.ellipse(sx, sy, rx, ry, 0, 0, TAU); ctx.fill();
-    ctx.fillStyle = 'rgba(30,56,30,0.17)';
-    ctx.beginPath(); ctx.ellipse(sx, sy, rx * 0.58, ry * 0.58, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(30,56,30,0.16)';
+    ctx.beginPath(); ctx.ellipse(sx, sy, rx * 0.6, ry * 0.6, 0, 0, TAU); ctx.fill();
   }
 
   function drawDummy() {
     if (Math.abs(camX - DUMMY.x) > 60 || Math.abs(camZ - DUMMY.z) > 60) return;
-    // Lie the shadow on the floor first, then sort & paint the body parts.
     drawDummyShadow();
     parts.length = 0;
     const facing = facingFactor(DUMMY.x, DUMMY.z);
 
-    // Legs, boots & knees (thighs tuck up into the torso capsule)
+    // Subtle idle breathing sway when standing still.
+    const idle = Math.sin(state.time * 1.6) * 0.018 * (1 - Math.min(1, dummy.fall));
+
+    // Head & neck
+    pushBall(dw(0, 1.82, 0), 0.24, 'body', 0, facing);
+    pushCapsule(dw(0, 1.60, 0), dw(0, 1.80, 0), 0.062, 'joint', 0.02);
+
+    // Torso & pelvis
+    pushCapsule(dw(0, 1.22, 0), dw(0, 1.60, 0), 0.21, 'body');
+    pushCapsule(dw(0, 0.96, 0), dw(0, 1.22, 0), 0.17, 'body');
+
+    // Legs (thigh + shin + boot)
     for (let s = -1; s <= 1; s += 2) {
-      pushLimb(dw(s * 0.14, 0.98, 0), dw(s * 0.145, 0.57, 0.015), 0.105, 'body');
-      pushLimb(dw(s * 0.145, 0.57, 0.015), dw(s * 0.135, 0.18, 0), 0.088, 'body');
-      pushBall(dw(s * 0.145, 0.57, 0.015), 0.086, 'joint', 0.05);
-      pushLimb(dw(s * 0.135, 0.085, 0.02), dw(s * 0.135, 0.085, 0.27), 0.09, 'boot', 0.02);
+      const hx = s * 0.10 + idle;
+      pushCapsule(dw(hx, 1.00, 0), dw(s * 0.105, 0.60, 0.02), 0.115, 'body');     // thigh
+      pushCapsule(dw(s * 0.105, 0.60, 0.02), dw(s * 0.10, 0.16, 0.02), 0.092, 'body'); // shin
+      pushBall(dw(s * 0.105, 0.60, 0.02), 0.088, 'joint', 0.04);                  // knee
+      pushCapsule(dw(s * 0.10, 0.085, 0.04), dw(s * 0.10, 0.00, 0.28), 0.098, 'boot', 0.02); // boot
     }
 
-    // Torso (with chest target) and neck
-    pushLimb(dw(0, 1.17, 0), dw(0, 1.43, 0), 0.26, 'body', 0, true);
-    pushLimb(dw(0, 1.64, 0), dw(0, 1.77, 0), 0.078, 'joint', 0.03);
-
-    // Arms
+    // Arms (shoulder + upper arm + forearm + hand)
     for (let s = -1; s <= 1; s += 2) {
-      const sh = dw(s * 0.35, 1.47, 0);
-      const el = dw(s * 0.47, 1.20, 0.035);
-      const wr = dw(s * 0.50, 0.93, 0.09);
-      pushBall(dw(s * 0.33, 1.50, 0), 0.10, 'joint', 0.05);
-      pushLimb(sh, el, 0.084, 'body');
-      pushBall(el, 0.082, 'joint', 0.06);
-      pushLimb(el, wr, 0.074, 'body');
-      pushBall(dw(s * 0.505, 0.86, 0.105), 0.092, 'body', 0.03);
+      const sh = dw(s * 0.32, 1.50, 0);
+      const el = dw(s * 0.45, 1.18, 0.04);
+      const wr = dw(s * 0.49, 0.90, 0.10);
+      pushBall(dw(s * 0.30, 1.53, 0), 0.10, 'joint', 0.04);                      // shoulder
+      pushCapsule(sh, el, 0.082, 'body');                                        // upper arm
+      pushBall(el, 0.084, 'joint', 0.05);                                        // elbow
+      pushCapsule(el, wr, 0.072, 'body');                                        // forearm
+      pushBall(dw(s * 0.50, 0.84, 0.115), 0.086, 'body', 0.02);                  // hand
     }
-
-    // Head with visor face
-    pushBall(dw(0, 1.975, 0), 0.25, 'body', 0, facing);
 
     parts.sort((a, b) => b.z - a.z);
     for (let i = 0; i < parts.length; i++) parts[i].draw();
@@ -819,9 +814,14 @@
         state.vz -= vn * nzv;
         const impact = -vn;
         if (impact > 0.35) {
-          dummy.velX += -nxv * impact * 0.085;
-          dummy.velZ += -nzv * impact * 0.085;
-          if (impact > 1.9 && state.time - dummy.lastHit > 0.3) {
+          // Knock the dummy back a little
+          dummy.velX += -nxv * impact * 0.06;
+          dummy.velZ += -nzv * impact * 0.06;
+          // Tip it over in the hit direction
+          dummy.fallDirX = -nxv;
+          dummy.fallDirZ = -nzv;
+          dummy.fall = Math.max(dummy.fall, clamp(impact / 3.0, 0, 1));
+          if (impact > 1.8 && state.time - dummy.lastHit > 0.3) {
             dummy.lastHit = state.time;
             playThud(clamp(impact / 4.5, 0.35, 1));
           }
@@ -829,11 +829,16 @@
       }
     }
 
-    // Spring the dummy back upright after a bump.
-    dummy.velX += (-55 * dummy.leanX - 4.0 * dummy.velX) * dt;
-    dummy.velZ += (-55 * dummy.leanZ - 4.0 * dummy.velZ) * dt;
-    dummy.leanX = clamp(dummy.leanX + dummy.velX * dt, -0.32, 0.32);
-    dummy.leanZ = clamp(dummy.leanZ + dummy.velZ * dt, -0.32, 0.32);
+    // Recover the dummy: tip toward the hit direction, then spring upright.
+    const tgtX = dummy.fallDirX * dummy.fall;
+    const tgtZ = dummy.fallDirZ * dummy.fall;
+    dummy.velX += ((tgtX - dummy.leanX) * 9 - 5.5 * dummy.velX) * dt;
+    dummy.velZ += ((tgtZ - dummy.leanZ) * 9 - 5.5 * dummy.velZ) * dt;
+    dummy.leanX += dummy.velX * dt;
+    dummy.leanZ += dummy.velZ * dt;
+    dummy.leanX = clamp(dummy.leanX, -0.92, 0.92);
+    dummy.leanZ = clamp(dummy.leanZ, -0.92, 0.92);
+    dummy.fall = Math.max(0, dummy.fall - dt * 2.2);
 
     const speed = Math.hypot(state.vx, state.vz);
 
