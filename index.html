@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Baseplate</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="game" aria-label="3D first-person baseplate game"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark"></span>
+      <span>BASEPLATE</span>
+    </div>
+    <button id="soundBtn" class="icon-btn" aria-label="Toggle sound">♪</button>
+  </header>
+
+  <div class="crosshair" aria-hidden="true"><i></i><b></b></div>
+
+  <div id="startPrompt" class="start-prompt">
+    <div class="prompt-card">
+      <div class="prompt-kicker">FREE WALK</div>
+      <h1>Explore the baseplate</h1>
+      <p>Move with <strong>WASD</strong> or the joystick</p>
+      <button id="playBtn">PLAY</button>
+    </div>
+  </div>
+
+  <div class="desktop-hint" id="desktopHint">
+    <span>W</span><span>A</span><span>S</span><span>D</span>
+    <small>MOVE</small>
+    <b>•</b>
+    <small>CLICK + DRAG TO LOOK</small>
+  </div>
+
+  <div class="mobile-controls" id="mobileControls">
+    <div id="joystick" class="joystick">
+      <div class="joystick-ring"></div>
+      <div id="stick" class="stick"></div>
+    </div>
+    <button id="sprintBtn" class="sprint" aria-label="Sprint"><span>⚡</span></button>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>

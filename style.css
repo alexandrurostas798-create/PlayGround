@@ -1,0 +1,31 @@
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@600;700;800&family=Roboto+Mono:wght@600&display=swap');
+
+:root { --ink:#17191d; --paper:#f7f8f4; --lime:#d4ff43; }
+* { box-sizing:border-box; }
+html, body { width:100%; height:100%; margin:0; overflow:hidden; background:#aeb9c2; }
+body { font-family:Manrope, Arial, sans-serif; color:var(--ink); touch-action:none; }
+canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+
+.topbar { position:absolute; z-index:5; top:0; left:0; right:0; height:82px; display:flex; align-items:center; justify-content:space-between; padding:20px 28px; pointer-events:none; }
+.brand { display:flex; align-items:center; gap:10px; height:38px; padding:0 14px 0 10px; border-radius:6px; background:rgba(247,248,244,.92); box-shadow:0 2px 16px rgba(40,50,55,.08); font-size:12px; font-weight:800; letter-spacing:.16em; }
+.mark { width:18px; height:18px; background:var(--ink); clip-path:polygon(0 0,100% 0,100% 28%,67% 28%,67% 100%,31% 100%,31% 28%,0 28%); }
+.icon-btn { pointer-events:auto; width:38px; height:38px; border:0; border-radius:50%; background:rgba(247,248,244,.92); font-size:19px; color:var(--ink); cursor:pointer; box-shadow:0 2px 16px rgba(40,50,55,.08); }
+
+.crosshair { position:absolute; z-index:3; left:50%; top:50%; width:14px; height:14px; transform:translate(-50%,-50%); opacity:.75; }
+.crosshair i,.crosshair b { position:absolute; display:block; background:rgba(25,28,31,.7); }
+.crosshair i { width:14px; height:1px; left:0; top:7px; }.crosshair b { height:14px; width:1px; left:7px; top:0; }
+
+.start-prompt { position:absolute; z-index:10; inset:0; display:grid; place-items:center; background:rgba(204,213,216,.18); backdrop-filter:blur(2px); transition:.35s ease; }
+.start-prompt.hidden { opacity:0; visibility:hidden; }
+.prompt-card { width:min(390px,calc(100% - 40px)); text-align:center; border-radius:14px; background:rgba(247,248,244,.94); padding:28px 28px 24px; box-shadow:0 18px 60px rgba(44,54,58,.16); }
+.prompt-kicker { font-family:'Roboto Mono',monospace; font-size:10px; letter-spacing:.22em; color:#72786e; }
+.prompt-card h1 { margin:8px 0 6px; font-size:25px; letter-spacing:-.04em; }.prompt-card p { margin:0 0 20px; color:#73786f; font-size:13px; }
+.prompt-card button { width:100%; height:48px; border:0; border-radius:7px; background:var(--ink); color:white; font-weight:800; letter-spacing:.12em; cursor:pointer; }
+
+.desktop-hint { position:absolute; z-index:4; left:50%; bottom:25px; transform:translateX(-50%); display:flex; align-items:center; gap:5px; height:35px; padding:5px 9px; border-radius:6px; background:rgba(247,248,244,.88); box-shadow:0 2px 12px rgba(40,50,55,.08); }
+.desktop-hint span { display:grid; place-items:center; width:24px; height:24px; border:1px solid rgba(23,25,29,.14); border-radius:4px; background:white; font-family:'Roboto Mono',monospace; font-size:10px; }.desktop-hint small { margin-left:4px; font-size:9px; letter-spacing:.12em; }.desktop-hint b { margin:0 5px; color:#aaa; }
+.mobile-controls { display:none; position:absolute; z-index:6; inset:auto 0 24px; height:118px; pointer-events:none; }
+.joystick { position:absolute; left:24px; bottom:0; width:118px; height:118px; pointer-events:auto; }.joystick-ring { position:absolute; inset:0; border-radius:50%; border:1px solid rgba(255,255,255,.62); background:rgba(23,25,29,.12); box-shadow:inset 0 0 24px rgba(255,255,255,.08); }.stick { position:absolute; left:35px; top:35px; width:48px; height:48px; border-radius:50%; background:rgba(247,248,244,.88); box-shadow:0 5px 18px rgba(24,30,32,.18); }
+.sprint { position:absolute; right:27px; bottom:8px; width:72px; height:72px; border-radius:50%; border:1px solid rgba(255,255,255,.62); background:rgba(247,248,244,.82); color:var(--ink); pointer-events:auto; font-size:22px; }
+
+@media (pointer: coarse), (max-width: 760px) { .mobile-controls { display:block; }.desktop-hint { display:none; }.topbar { height:68px; padding:14px 16px; }.brand { height:34px; }.crosshair { display:none; } }
