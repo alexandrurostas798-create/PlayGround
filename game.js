@@ -28,6 +28,18 @@
   // Dummy standing directly ahead of the spawn point (player starts at z=10.5).
   const DUMMY = { x: 0, z: 4.3, r: 0.55 };
 
+  // ---------------------------------------------------------------------------
+  // Gun — first-person weapon, drawn procedurally (no images).
+  // ---------------------------------------------------------------------------
+  const GUN = {
+    ammoMax: 12,
+    cooldown: 0.13,
+    range: 44,
+    kick: 0.55,
+    reloadTime: 1.1,
+    bobSpeed: 1.05
+  };
+
   const COLORS = {
     skyTop: '#a7bac7',
     floor: '#7fa973',
@@ -274,165 +286,196 @@
   // projected with the same camera and painter-sorted far-to-near. It wobbles,
   // tips over and springs back when you bump it.
   // ---------------------------------------------------------------------------
-  const DUMMY_PAL = {
-    body: { light: '#ffe391', base: '#f7c03c', dark: '#cf9222', edge: '#40331a', spec: 'rgba(255,255,255,0.45)' },
-    joint: { light: '#b7c0c9', base: '#8a939d', dark: '#4a525b', edge: '#17191d', spec: 'rgba(255,255,255,0.40)' },
-    boot: { light: '#9aa3ae', base: '#5f6670', dark: '#2a3036', edge: '#111418', spec: 'rgba(255,255,255,0.35)' },
-    visor: { base: '#0f1319', edge: '#07090e' },
-    eye: { base: '#6fd6ff', edge: '#2d7ea6' }
-  };
+  // ---------------------------------------------------------------------------
+  // Software 3D pipeline — everything is built from vertices & faces, then
+  // projected and rasterized as filled polygons. No images, no circle/ellipse
+  // "draws."
+  // ---------------------------------------------------------------------------
+  function v3(x, y, z) { return { x, y, z }; }
+  function sub(a, b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+  function cross(a, b) { return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+  function dot(a, b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+  function normalize(a) { const m = Math.hypot(a.x, a.y, a.z) || 1; return v3(a.x / m, a.y / m, a.z / m); }
+
+  const LIGHT = normalize(v3(0.4, -0.8, 0.5));
+
+  // Scale -> rotate(yaw,pitch,roll) -> translate a local point to world.
+  function xform(lx, ly, lz, wx, wy, wz, rx, ry, rz, sx, sy, sz, out) {
+    let x = lx * sx, y = ly * sy, z = lz * sz;
+    if (rz) { const c = Math.cos(rz), s = Math.sin(rz); const nx = x * c - y * s; y = x * s + y * c; x = nx; }
+    if (rx) { const c = Math.cos(rx), s = Math.sin(rx); const ny = y * c - z * s; z = y * s + z * c; y = ny; }
+    if (ry) { const c = Math.cos(ry), s = Math.sin(ry); const nz = z * c - x * s; x = z * s + x * c; z = nz; }
+    out.x = x + wx; out.y = y + wy; out.z = z + wz;
+  }
+
+  // Rotate only a direction vector (camera yaw/pitch, no translation).
+  function rotDir(dx, dy, dz, out) {
+    const rx = dx * cosY + dz * sinY;
+    const rzf = dx * sinY - dz * cosY;
+    out.x = rx;
+    out.y = dy * cosP - rzf * sinP;
+    out.z = rzf * cosP + dy * sinP;
+  }
+
+  // World -> camera space.
+  function toCam(x, y, z, out) {
+    const dx = x - camX, dy = y - camY, dz = z - camZ;
+    const rx = dx * cosY + dz * sinY;
+    const rzf = dx * sinY - dz * cosY;
+    out.x = rx;
+    out.y = dy * cosP - rzf * sinP;
+    out.z = rzf * cosP + dy * sinP;
+  }
+
+  // Camera-space point -> screen.
+  function proj(x, y, z, out) {
+    out.sx = W * 0.5 + focal * x / z;
+    out.sy = H * 0.5 - focal * y / z;
+    out.depth = z;
+  }
+
+  function mixColor(hex, t) {
+    const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    const k = Math.max(0, Math.min(1, t));
+    return 'rgb(' + Math.round(r * k) + ',' + Math.round(g * k) + ',' + Math.round(b * k) + ')';
+  }
+
+  // Filled polygon (flat shaded).
+  function drawPoly(pts, shade) {
+    if (pts.length < 3) return;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].sx, pts[0].sy);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].sx, pts[i].sy);
+    ctx.closePath();
+    ctx.fillStyle = shade;
+    ctx.fill();
+  }
+
+  // A model = local vertices + triangle faces (vertex indices + normal).
+  function mesh(verts, faces, base) { return { verts, faces, base }; }
+
+  // Axis-aligned box centered at origin, half-extents w/h/d.
+  function buildBox(w, h, d) {
+    const v = [
+      v3(-w, -h, -d), v3(w, -h, -d), v3(w, h, -d), v3(-w, h, -d),
+      v3(-w, -h, d), v3(w, -h, d), v3(w, h, d), v3(-w, h, d)
+    ];
+    const f = [
+      { i: [0, 1, 2] }, { i: [0, 2, 3] },   // back
+      { i: [4, 6, 5] }, { i: [4, 7, 6] },   // front
+      { i: [0, 4, 7] }, { i: [0, 7, 3] },   // left
+      { i: [1, 5, 6] }, { i: [1, 6, 2] },   // right
+      { i: [0, 5, 4] }, { i: [0, 1, 5] },   // bottom
+      { i: [3, 2, 6] }, { i: [3, 6, 7] }    // top
+    ];
+    return mesh(v, f);
+  }
+
+  // Cylinder centered at origin, axis along Y, radius r, height h.
+  function buildCyl(r, h, segs) {
+    const v = [], f = [], hr = h * 0.5;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * TAU;
+      v.push(v3(Math.cos(a) * r, -hr, Math.sin(a) * r));
+      v.push(v3(Math.cos(a) * r, hr, Math.sin(a) * r));
+    }
+    const top = segs * 2, bot = top + 1;
+    v.push(v3(0, hr, 0));   // top cap center
+    v.push(v3(0, -hr, 0));  // bottom cap center
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const am = ((i + 0.5) / segs) * TAU;
+      f.push({ i: [i * 2, j * 2, j * 2 + 1] });
+      f.push({ i: [i * 2, j * 2 + 1, i * 2 + 1] });
+      f.push({ i: [i * 2 + 1, j * 2 + 1, top] });
+      f.push({ i: [j * 2, i * 2, bot] });
+    }
+    return mesh(v, f);
+  }
+
+  const boxMesh = buildBox(0.5, 0.5, 0.5);
+  const cylMesh = buildCyl(0.5, 1.0, 10);
+
+  // Draw a mesh at world position (wx,wy,wz) with rotation (rx,ry,rz) and scale (sx,sy,sz).
+  function drawMesh(m, wx, wy, wz, rx, ry, rz, sx, sy, sz, base) {
+    const world = [];
+    for (let i = 0; i < m.verts.length; i++) {
+      const lv = m.verts[i];
+      const w = v3();
+      xform(lv.x, lv.y, lv.z, wx, wy, wz, rx, ry, rz, sx, sy, sz, w);
+      world.push(w);
+    }
+    const faces = [];
+    for (let fi = 0; fi < m.faces.length; fi++) {
+      const idx = m.faces[fi].i;
+      const a = world[idx[0]], b = world[idx[1]], c = world[idx[2]];
+      const ca = v3(), cb = v3(), cc = v3();
+      toCam(a.x, a.y, a.z, ca); toCam(b.x, b.y, b.z, cb); toCam(c.x, c.y, c.z, cc);
+      if (ca.z <= NEAR || cb.z <= NEAR || cc.z <= NEAR) continue;
+      const wn = normalize(cross(sub(b, a), sub(c, a)));
+      const cn = v3(); rotDir(wn.x, wn.y, wn.z, cn);
+      if (cn.z >= 0) continue;          // backface cull (camera looks +Z)
+      const depth = (ca.z + cb.z + cc.z) / 3;
+      const shine = Math.max(0, dot(wn, LIGHT));
+      faces.push({ depth, ca, cb, cc, shade: mixColor(base || m.base, 0.22 + 0.78 * shine) });
+    }
+    faces.sort((a, b) => b.depth - a.depth);
+    const screen = [v3(), v3(), v3()];
+    for (let fi = 0; fi < faces.length; fi++) {
+      const f = faces[fi];
+      proj(f.ca.x, f.ca.y, f.ca.z, screen[0]);
+      proj(f.cb.x, f.cb.y, f.cb.z, screen[1]);
+      proj(f.cc.x, f.cc.y, f.cc.z, screen[2]);
+      drawPoly(screen, f.shade);
+    }
+  }
+
   const dummy = { leanX: 0, leanZ: 0, velX: 0, velZ: 0, lastHit: -10, fallDirX: 0, fallDirZ: 1, fall: 0 };
-  const parts = [];
 
   // Dummy-local -> world, shearing by the lean so the whole figure tips over.
   function dw(ux, uy, uz) {
     return [DUMMY.x + ux + dummy.leanX * uy, uy, DUMMY.z + uz + dummy.leanZ * uy];
   }
 
-  // How squarely the dummy's front (+Z) faces the camera: 1 = face on, 0 = side.
-  function facingFactor(px, pz) {
-    const dx = camX - px, dz = camZ - pz;
-    const d = Math.hypot(dx, dz);
-    return d > 0.0001 ? dz / d : 0;
-  }
+  const C_BODY = '#f7c03c';
+  const C_JOINT = '#8a939d';
+  const C_BOOT = '#5f6670';
+  const C_VISOR = '#1a1e25';
 
-  // Shaded sphere with a specular highlight.
-  function drawBall(sx, sy, r, palName, specular) {
-    const p = DUMMY_PAL[palName];
-    const g = ctx.createRadialGradient(sx - r * 0.35, sy - r * 0.45, r * 0.05, sx, sy, r * 1.05);
-    g.addColorStop(0, p.light);
-    g.addColorStop(0.5, p.base);
-    g.addColorStop(1, p.dark);
-    ctx.beginPath();
-    ctx.arc(sx, sy, r, 0, TAU);
-    ctx.fillStyle = g;
-    ctx.fill();
-    if (specular) {
-      const sg = ctx.createRadialGradient(sx - r * 0.3, sy - r * 0.4, r * 0.02, sx - r * 0.22, sy - r * 0.28, r * 0.35);
-      sg.addColorStop(0, p.spec);
-      sg.addColorStop(0.55, 'rgba(255,255,255,0)');
-      ctx.beginPath(); ctx.arc(sx, sy, r, 0, TAU); ctx.fillStyle = sg; ctx.fill();
+  function drawDummy() {
+    if (Math.abs(camX - DUMMY.x) > 60 || Math.abs(camZ - DUMMY.z) > 60) return;
+    drawDummyShadow();
+    const idle = Math.sin(state.time * 1.6) * 0.018 * (1 - Math.min(1, dummy.fall));
+    const B = boxMesh, Cy = cylMesh;
+
+    // Head & neck
+    drawMesh(B, dw(0, 1.82, 0)[0], dw(0, 1.82, 0)[1], dw(0, 1.82, 0)[2], 0, 0, 0, 0.24, 0.24, 0.24, C_BODY);
+    drawMesh(Cy, dw(0, 1.70, 0)[0], dw(0, 1.70, 0)[1], dw(0, 1.70, 0)[2], 0, 0, 0, 0.062, 0.10, 0.062, C_JOINT);
+    // Visor plate on the front of the head
+    drawMesh(B, dw(0, 1.82, 0.235)[0], dw(0, 1.82, 0.235)[1], dw(0, 1.82, 0.235)[2], 0, 0, 0, 0.17, 0.095, 0.02, C_VISOR);
+
+    // Torso & pelvis
+    drawMesh(B, dw(0, 1.34, 0)[0], dw(0, 1.34, 0)[1], dw(0, 1.34, 0)[2], 0, 0, 0, 0.22, 0.38, 0.16, C_BODY);
+    drawMesh(B, dw(0, 1.06, 0)[0], dw(0, 1.06, 0)[1], dw(0, 1.06, 0)[2], 0, 0, 0, 0.20, 0.26, 0.14, C_BODY);
+
+    // Legs (thigh + shin + boot)
+    for (let s = -1; s <= 1; s += 2) {
+      const hx = s * 0.10 + idle;
+      drawMesh(Cy, dw(hx, 1.00, 0)[0], dw(hx, 1.00, 0)[1], dw(hx, 1.00, 0)[2], 0, 0, 0, 0.105, 0.42, 0.105, C_BODY);
+      drawMesh(Cy, dw(s * 0.105, 0.60, 0.02)[0], dw(s * 0.105, 0.60, 0.02)[1], dw(s * 0.105, 0.60, 0.02)[2], 0, 0, 0, 0.086, 0.44, 0.086, C_BODY);
+      drawMesh(B, dw(s * 0.105, 0.60, 0.02)[0], dw(s * 0.105, 0.60, 0.02)[1], dw(s * 0.105, 0.60, 0.02)[2], 0, 0, 0, 0.088, 0.088, 0.088, C_JOINT);
+      drawMesh(B, dw(s * 0.10, 0.085, 0.14)[0], dw(s * 0.10, 0.085, 0.14)[1], dw(s * 0.10, 0.085, 0.14)[2], 0, 0, 0, 0.11, 0.10, 0.28, C_BOOT);
     }
-    ctx.lineWidth = Math.max(1.2, Math.min(5, r * 0.12));
-    ctx.strokeStyle = p.edge;
-    ctx.stroke();
-  }
 
-  // Shaded capsule between two projected points with elliptical end-caps and a
-  // specular band, giving a real 3D-cylinder read.
-  function drawCapsule(x1, y1, r1, x2, y2, r2, palName) {
-    const p = DUMMY_PAL[palName];
-    const dx = x2 - x1, dy = y2 - y1;
-    const len = Math.hypot(dx, dy);
-    if (len < 0.001) return;
-    const avgR = (r1 + r2) * 0.5;
-
-    // Axis normal, oriented toward the upper-left light source.
-    let nx = -dy / len, ny = dx / len;
-    if (nx * -0.5 + ny * -0.866 < 0) { nx = -nx; ny = -ny; }
-
-    // Dark contour
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = p.edge;
-    ctx.lineWidth = avgR * 2 + Math.max(1.5, Math.min(5, avgR * 0.12));
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-
-    // Shaded cylindrical body (light -> dark across the normal)
-    const mx = (x1 + x2) * 0.5, my = (y1 + y2) * 0.5;
-    const g = ctx.createLinearGradient(mx + nx * avgR, my + ny * avgR, mx - nx * avgR, my - ny * avgR);
-    g.addColorStop(0, p.light);
-    g.addColorStop(0.45, p.base);
-    g.addColorStop(1, p.dark);
-    ctx.strokeStyle = g;
-    ctx.lineWidth = avgR * 2;
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-
-    // Specular band along the lit side
-    const sg = ctx.createLinearGradient(mx + nx * avgR * 0.6, my + ny * avgR * 0.6, mx - nx * avgR * 0.2, my - ny * avgR * 0.2);
-    sg.addColorStop(0, p.spec);
-    sg.addColorStop(0.5, 'rgba(255,255,255,0)');
-    ctx.strokeStyle = sg;
-    ctx.lineWidth = Math.max(1.5, avgR * 0.45);
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-
-    // End caps (elliptical, foreshortened by how side-on the capsule is)
-    const sideOn = Math.abs(dy) / len;              // 1 = vertical (cap edge-on), 0 = horizontal (cap face-on)
-    const squash = 0.3 + 0.7 * sideOn;
-    const drawCap = (cx, cy, r) => {
-      const cg = ctx.createRadialGradient(cx - r * 0.25, cy - r * 0.3, r * 0.04, cx, cy, r * 1.0);
-      cg.addColorStop(0, p.light);
-      cg.addColorStop(0.5, p.base);
-      cg.addColorStop(1, p.dark);
-      ctx.beginPath(); ctx.ellipse(cx, cy, r, r * squash, 0, 0, TAU); ctx.fillStyle = cg; ctx.fill();
-      ctx.lineWidth = Math.max(1, r * 0.08); ctx.strokeStyle = p.edge; ctx.stroke();
-    };
-    drawCap(x1, y1, r1);
-    drawCap(x2, y2, r2);
-  }
-
-  function pushBall(w, r, palName, bias, face) {
-    camSpace(w[0], w[1], w[2], P0);
-    const z = P0.z;
-    if (z < NEAR + 0.12) return;
-    const rs = focal * r / z;
-    const sx = W * 0.5 + P0.x * focal / z;
-    const sy = H * 0.5 - P0.y * focal / z;
-    if (rs < 0.35 || sx < -rs - 40 || sx > W + rs + 40 || sy < -rs - 40 || sy > H + rs + 40) return;
-    parts.push({
-      z: z - (bias || 0),
-      draw() { drawBall(sx, sy, rs, palName, true); if (face !== undefined && rs > 3) drawFace(sx, sy, rs, face); }
-    });
-  }
-
-  function pushCapsule(w1, w2, r, palName, bias) {
-    camSpace(w1[0], w1[1], w1[2], P0);
-    camSpace(w2[0], w2[1], w2[2], P1);
-    let x1 = P0.x, y1 = P0.y, z1 = P0.z;
-    let x2 = P1.x, y2 = P1.y, z2 = P1.z;
-    if (z1 < NEAR && z2 < NEAR) return;
-    if (z1 < NEAR || z2 < NEAR) {
-      const t = (NEAR - z1) / (z2 - z1);
-      if (z1 < NEAR) { x1 += (x2 - x1) * t; y1 += (y2 - y1) * t; z1 = NEAR; }
-      else { x2 += (x1 - x2) * t; y2 += (y1 - y2) * t; z2 = NEAR; }
+    // Arms (upper arm + forearm + hand)
+    for (let s = -1; s <= 1; s += 2) {
+      const sh = dw(s * 0.30, 1.46, 0);
+      const el = dw(s * 0.44, 1.16, 0.04);
+      drawMesh(Cy, sh[0], sh[1], sh[2], 0, 0, 0, 0.078, 0.34, 0.078, C_BODY);
+      drawMesh(B, dw(s * 0.30, 1.53, 0)[0], dw(s * 0.30, 1.53, 0)[1], dw(s * 0.30, 1.53, 0)[2], 0, 0, 0, 0.10, 0.10, 0.10, C_JOINT);
+      drawMesh(Cy, el[0], el[1], el[2], 0, 0, 0, 0.068, 0.32, 0.068, C_BODY);
+      drawMesh(B, dw(s * 0.49, 0.96, 0.10)[0], dw(s * 0.49, 0.96, 0.10)[1], dw(s * 0.49, 0.96, 0.10)[2], 0, 0, 0, 0.086, 0.086, 0.09, C_BODY);
     }
-    const r1 = Math.min(focal * r / Math.max(z1, NEAR), 700);
-    const r2 = Math.min(focal * r / Math.max(z2, NEAR), 700);
-    const sx1 = W * 0.5 + x1 * focal / z1, sy1 = H * 0.5 - y1 * focal / z1;
-    const sx2 = W * 0.5 + x2 * focal / z2, sy2 = H * 0.5 - y2 * focal / z2;
-    const margin = Math.max(r1, r2) + 40;
-    if ((sx1 < -margin && sx2 < -margin) || (sx1 > W + margin && sx2 > W + margin)) return;
-    if ((sy1 < -margin && sy2 < -margin) || (sy1 > H + margin && sy2 > H + margin)) return;
-    parts.push({
-      z: (z1 + z2) * 0.5 - (bias || 0),
-      draw() { drawCapsule(sx1, sy1, r1, sx2, sy2, r2, palName); }
-    });
-  }
-
-  // Visor face with glowing sensor eyes and a mouth slit.
-  function drawFace(sx, sy, r, facing) {
-    if (facing < 0.12) return;
-    const w = Math.max(0.22, facing);
-    const vw = r * 0.66 * w;
-    const vh = r * 0.26;
-    const vx = sx, vy = sy - r * 0.02;
-    // Dark visor
-    const vg = ctx.createRadialGradient(vx - vw * 0.3, vy - vh * 0.35, vw * 0.05, vx, vy, Math.max(vw, vh) * 1.1);
-    vg.addColorStop(0, DUMMY_PAL.visor.base);
-    vg.addColorStop(1, DUMMY_PAL.visor.edge);
-    ctx.beginPath(); ctx.ellipse(vx, vy, vw, vh, 0, 0, TAU); ctx.fillStyle = vg; ctx.fill();
-    ctx.lineWidth = Math.max(1, r * 0.05); ctx.strokeStyle = DUMMY_PAL.visor.edge; ctx.stroke();
-    // Eyes
-    const ew = Math.max(1.5, vw * 0.26), eh = Math.max(1.6, vh * 0.5);
-    ctx.fillStyle = DUMMY_PAL.eye.base;
-    ctx.beginPath(); ctx.ellipse(vx - vw * 0.37, vy, ew, eh, 0, 0, TAU); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(vx + vw * 0.37, vy, ew, eh, 0, 0, TAU); ctx.fill();
-    // Eye glint
-    ctx.fillStyle = 'rgba(255,255,255,0.7)';
-    ctx.beginPath(); ctx.ellipse(vx - vw * 0.37, vy - eh * 0.28, ew * 0.4, eh * 0.4, 0, 0, TAU); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(vx + vw * 0.37, vy - eh * 0.28, ew * 0.4, eh * 0.4, 0, 0, TAU); ctx.fill();
-    // Mouth slit
-    ctx.fillStyle = '#0b0e13';
-    ctx.beginPath(); ctx.ellipse(vx, vy + vh * 0.22, vw * 0.18, vh * 0.09, 0, 0, TAU); ctx.fill();
   }
 
   function drawDummyShadow() {
@@ -450,46 +493,179 @@
     ctx.beginPath(); ctx.ellipse(sx, sy, rx * 0.6, ry * 0.6, 0, 0, TAU); ctx.fill();
   }
 
-  function drawDummy() {
-    if (Math.abs(camX - DUMMY.x) > 60 || Math.abs(camZ - DUMMY.z) > 60) return;
-    drawDummyShadow();
-    parts.length = 0;
-    const facing = facingFactor(DUMMY.x, DUMMY.z);
+  const gun = {
+    ammo: GUN.ammoMax,
+    reloading: 0,
+    recoil: 0,
+    bobPhase: 0,
+    fire: 0,
+    cooldown: 0,
+    shake: 0
+  };
 
-    // Subtle idle breathing sway when standing still.
-    const idle = Math.sin(state.time * 1.6) * 0.018 * (1 - Math.min(1, dummy.fall));
+  // ---------------------------------------------------------------------------
+  // Gun — first-person weapon (built from projected polygons, no images).
+  // ---------------------------------------------------------------------------
+  function updateGun(dt) {
+    if (gun.cooldown > 0) gun.cooldown = Math.max(0, gun.cooldown - dt);
+    if (gun.fire > 0) gun.fire = Math.max(0, gun.fire - dt * 10);
+    if (gun.shake > 0) gun.shake = Math.max(0, gun.shake - dt * 14);
 
-    // Head & neck
-    pushBall(dw(0, 1.82, 0), 0.24, 'body', 0, facing);
-    pushCapsule(dw(0, 1.60, 0), dw(0, 1.80, 0), 0.062, 'joint', 0.02);
+    // Recoil springs back to idle
+    gun.recoil += (0 - gun.recoil) * (1 - Math.exp(-18 * dt));
 
-    // Torso & pelvis
-    pushCapsule(dw(0, 1.22, 0), dw(0, 1.60, 0), 0.21, 'body');
-    pushCapsule(dw(0, 0.96, 0), dw(0, 1.22, 0), 0.17, 'body');
+    // Walking bob
+    const speed = Math.hypot(state.vx, state.vz);
+    const groundFrac = state.grounded ? Math.min(1, speed / WALK_SPEED) : 0;
+    gun.bobPhase += dt * TAU * GUN.bobSpeed * (1 + Math.min(1, speed / SPRINT_SPEED) * 0.6) * groundFrac;
+    gun.bobY = Math.sin(gun.bobPhase) * (10 * state.bobAmt);
 
-    // Legs (thigh + shin + boot)
-    for (let s = -1; s <= 1; s += 2) {
-      const hx = s * 0.10 + idle;
-      pushCapsule(dw(hx, 1.00, 0), dw(s * 0.105, 0.60, 0.02), 0.115, 'body');     // thigh
-      pushCapsule(dw(s * 0.105, 0.60, 0.02), dw(s * 0.10, 0.16, 0.02), 0.092, 'body'); // shin
-      pushBall(dw(s * 0.105, 0.60, 0.02), 0.088, 'joint', 0.04);                  // knee
-      pushCapsule(dw(s * 0.10, 0.085, 0.04), dw(s * 0.10, 0.00, 0.28), 0.098, 'boot', 0.02); // boot
+    // Reload
+    if (gun.reloading > 0) {
+      gun.reloading -= dt;
+      if (gun.reloading <= 0) {
+        gun.reloading = 0;
+        gun.ammo = GUN.ammoMax;
+      }
+    }
+  }
+
+  function playGunshot() {
+    if (!soundOn || !audioCtx || audioCtx.state !== 'running') return;
+    try {
+      const t = audioCtx.currentTime;
+      // Noise burst (crack)
+      const len = Math.floor(audioCtx.sampleRate * 0.09);
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.2);
+      const src = audioCtx.createBufferSource(); src.buffer = buf;
+      const filt = audioCtx.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = 5200;
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.55, t + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+      src.connect(filt); filt.connect(gain); gain.connect(audioCtx.destination);
+      src.start(t);
+      // Low thump
+      const osc = audioCtx.createOscillator(); osc.type = 'sine';
+      osc.frequency.setValueAtTime(95, t); osc.frequency.exponentialRampToValueAtTime(36, t + 0.12);
+      const g2 = audioCtx.createGain();
+      g2.gain.setValueAtTime(0.0001, t);
+      g2.gain.exponentialRampToValueAtTime(0.2, t + 0.02);
+      g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      osc.connect(g2); g2.connect(audioCtx.destination);
+      osc.start(t); osc.stop(t + 0.22);
+    } catch (_) { /* audio optional */ }
+  }
+
+  function startReload() {
+    if (gun.reloading > 0 || gun.ammo >= GUN.ammoMax) return;
+    gun.reloading = GUN.reloadTime;
+  }
+
+  function shootDummy() {
+    const dx = Math.sin(state.yaw), dz = -Math.cos(state.yaw);
+    const tx = DUMMY.x - state.px, tz = DUMMY.z - state.pz;
+    const dist = Math.hypot(tx, tz);
+    if (dist > GUN.range || dist < 0.0001) return;
+    const align = (dx * tx + dz * tz) / dist;
+    if (align < 0.62) return; // must be facing the dummy
+    const impact = 4.5;
+    const nx = tx / dist, nz = tz / dist;
+    dummy.velX += nx * impact * 0.07;
+    dummy.velZ += nz * impact * 0.07;
+    dummy.fallDirX = nx; dummy.fallDirZ = nz;
+    dummy.fall = Math.max(dummy.fall, 0.55);
+    dummy.lastHit = state.time;
+    playThud(0.9);
+  }
+
+  function fireGun() {
+    if (!started) return;
+    if (gun.reloading > 0 || gun.cooldown > 0) return;
+    if (gun.ammo <= 0) { startReload(); return; }
+    gun.ammo--;
+    gun.cooldown = GUN.cooldown;
+    gun.recoil += GUN.kick;
+    gun.shake = 6;
+    gun.fire = 1;
+    playGunshot();
+    shootDummy();
+  }
+
+  function drawGun() {
+    const C_BODY = '#b8b8b8';
+    const C_DARK = '#5c5c5c';
+
+    let gx = W * 0.80;
+    let gy = H * 0.93;
+    gy -= gun.recoil * H * 0.11;   // kick upward
+    gy += gun.bobY;                 // walk bob
+    if (gun.shake > 0) {
+      gx += (Math.random() - 0.5) * gun.shake * 3;
+      gy += (Math.random() - 0.5) * gun.shake * 3;
     }
 
-    // Arms (shoulder + upper arm + forearm + hand)
-    for (let s = -1; s <= 1; s += 2) {
-      const sh = dw(s * 0.32, 1.50, 0);
-      const el = dw(s * 0.45, 1.18, 0.04);
-      const wr = dw(s * 0.49, 0.90, 0.10);
-      pushBall(dw(s * 0.30, 1.53, 0), 0.10, 'joint', 0.04);                      // shoulder
-      pushCapsule(sh, el, 0.082, 'body');                                        // upper arm
-      pushBall(el, 0.084, 'joint', 0.05);                                        // elbow
-      pushCapsule(el, wr, 0.072, 'body');                                        // forearm
-      pushBall(dw(s * 0.50, 0.84, 0.115), 0.086, 'body', 0.02);                  // hand
+    ctx.save();
+    ctx.translate(gx, gy);
+
+    // Drawn as built filled polygons (rectangles), no gradients or strokes.
+    const rect = (x, y, cw, ch, rot, shade) => {
+      const c = Math.cos(rot), s = Math.sin(rot);
+      const pts = [];
+      const corners = [[-cw / 2, -ch / 2], [cw / 2, -ch / 2], [cw / 2, ch / 2], [-cw / 2, ch / 2]];
+      for (let k = 0; k < 4; k++) {
+        const ox = corners[k][0], oy = corners[k][1];
+        pts.push({ sx: x + ox * c - oy * s, sy: y + ox * s + oy * c, depth: 1 });
+      }
+      drawPoly(pts, shade);
+    };
+
+    // Grip (held in hand)
+    rect(6, 0, 30, 62, 0.05, C_BODY);
+    // Slide
+    rect(-34, -52, 42, 26, -0.08, C_DARK);
+    // Barrel pointing toward center
+    rect(-66, -60, 26, 10, -0.10, C_DARK);
+    // Muzzle tip
+    rect(-76, -64, 10, 8, -0.10, '#242424');
+
+    // Muzzle flash (polygon, no arcs)
+    if (gun.fire > 0.02) {
+      const f = gun.fire;
+      const x = -66 - 14, y = -60;
+      const pts = [
+        { sx: x, sy: y - 8 * f },
+        { sx: x - 24 * f, sy: y - 5 * f },
+        { sx: x - 28 * f, sy: y },
+        { sx: x - 24 * f, sy: y + 5 * f },
+        { sx: x, sy: y + 8 * f }
+      ];
+      ctx.beginPath();
+      ctx.moveTo(pts[0].sx, pts[0].sy);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].sx, pts[i].sy);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255,255,200,' + (0.9 * f) + ')';
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,140,40,' + (0.45 * f) + ')';
+      ctx.beginPath();
+      ctx.moveTo(pts[1].sx, pts[1].sy);
+      ctx.lineTo(pts[2].sx, pts[2].sy);
+      ctx.lineTo(pts[3].sx, pts[3].sy);
+      ctx.lineTo(pts[4].sx, pts[4].sy);
+      ctx.lineTo(x, y);
+      ctx.closePath();
+      ctx.fill();
     }
 
-    parts.sort((a, b) => b.z - a.z);
-    for (let i = 0; i < parts.length; i++) parts[i].draw();
+    // Ammo counter
+    ctx.fillStyle = 'rgba(16,16,16,0.8)';
+    ctx.font = 'bold 12px "Roboto Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(gun.reloading > 0 ? 'RELOADING' : gun.ammo + '/' + GUN.ammoMax, 44, 44);
+
+    ctx.restore();
   }
 
   function render() {
@@ -510,6 +686,7 @@
     drawFloor();
     drawDummy();
     ctx.restore();
+    drawGun();
   }
 
   // ---------------------------------------------------------------------------
@@ -607,6 +784,7 @@
     if (e.repeat) return;
     keys[e.code] = true;
     if (e.code === 'Space') tryJump();
+    if (e.code === 'KeyR') startReload();
   });
   window.addEventListener('keyup', (e) => { keys[e.code] = false; });
   window.addEventListener('blur', clearInputs);
@@ -674,6 +852,7 @@
   }
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('click', (e) => { if (started) fireGun(); });
 
   // --- Virtual joystick (mobile) ---
   const joystick = document.getElementById('joystick');
@@ -840,6 +1019,9 @@
     dummy.leanZ = clamp(dummy.leanZ, -0.92, 0.92);
     dummy.fall = Math.max(0, dummy.fall - dt * 2.2);
 
+    // Gun: recoil spring, walk bob, reload timer
+    updateGun(dt);
+
     const speed = Math.hypot(state.vx, state.vz);
 
     // Jump physics
@@ -905,6 +1087,7 @@
   window.__baseplate = {
     state,
     dummy,
+    gun,
     get started() { return started; },
     get locked() { return pointerLocked; }
   };
