@@ -1,18 +1,19 @@
-# PlayGround
+# GoreBox '27
 
-<!-- omgithub:readme:start -->
-## 🚀 Build, play, and remix with OMGithub
+A complete, self-contained top-down arena survival game.
 
-**Created using [OMGithub.com](https://go.ondev.store/).**
+## Run
 
-[![OMGithub](https://img.shields.io/badge/OMGithub-Open%20project-orange?style=for-the-badge)](https://go.ondev.store/alexandrurostas798-create/PlayGround)
-[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github&style=for-the-badge)](https://github.com/alexandrurostas798-create/PlayGround)
+```bash
+python3 -m http.server 3002
+```
 
-- 🎮 [Open the project](https://go.ondev.store/alexandrurostas798-create/PlayGround).
-- ✨ [Remix this project](https://go.ondev.store/alexandrurostas798-create/PlayGround?remix=1).
-- 💻 [Explore the source](https://github.com/alexandrurostas798-create/PlayGround).
-- 🛠️ [Check build runs](https://github.com/alexandrurostas798-create/PlayGround/actions).
-- 🐛 [Report an issue](https://github.com/alexandrurostas798-create/PlayGround/issues).
-- 👤 [Explore the creator's projects](https://go.ondev.store/alexandrurostas798-create).
-- 🌍 [Create with OMGithub](https://go.ondev.store/).
-<!-- omgithub:readme:end -->
+Open `http://localhost:3002`.
+
+## Controls
+
+- WASD / arrow keys: move
+- Mouse: aim and fire
+- R: reload
+- Shift: dash
+- Mobile: left virtual stick, FIRE and DASH buttons

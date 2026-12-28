@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no" />
+  <title>GoreBox '27</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div id="hud">
+    <div class="top-left">
+      <div class="brand"><span>GOREBOX</span><b>27</b></div>
+      <div class="health-row"><span>HP</span><div class="bar"><i id="healthFill"></i></div><strong id="healthText">100</strong></div>
+      <div class="ammo-row"><span id="weaponName">VX-9</span><strong id="ammoText">30 / 180</strong></div>
+    </div>
+    <div class="top-center">
+      <span id="waveText">WAVE 01</span>
+      <div class="threat"><i id="threatFill"></i></div>
+    </div>
+    <div class="top-right">
+      <span>SCORE</span><strong id="scoreText">000000</strong>
+      <span>THREAT <b id="threatText">LOW</b></span>
+    </div>
+  </div>
+
+  <div id="crosshair"></div>
+  <div id="combo"><strong id="comboText">x1</strong><span>CHAIN</span></div>
+  <div id="waveBanner"><span>WAVE</span><strong id="bannerNumber">01</strong></div>
+  <div id="damageFlash"></div>
+
+  <div id="startScreen" class="overlay active">
+    <div class="scanlines"></div>
+    <div class="menu-panel">
+      <div class="warning">SECTOR 27 // LIVE FIRE EXERCISE</div>
+      <h1>GOREBOX <em>'27</em></h1>
+      <p>CONTAINMENT FAILURE</p>
+      <button id="startButton"><span>ENTER THE ARENA</span><b>›</b></button>
+      <div class="controls">
+        <div><kbd>WASD</kbd><span>MOVE</span></div>
+        <div><kbd>MOUSE</kbd><span>AIM / FIRE</span></div>
+        <div><kbd>R</kbd><span>RELOAD</span></div>
+        <div><kbd>SHIFT</kbd><span>DASH</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="gameOver" class="overlay">
+    <div class="menu-panel compact">
+      <div class="warning">SUBJECT TERMINATED</div>
+      <h1>SIMULATION <em>FAILED</em></h1>
+      <p id="finalStats">SCORE 000000 // WAVE 01</p>
+      <button id="restartButton"><span>RETRY RUN</span><b>›</b></button>
+    </div>
+  </div>
+
+  <div id="touchControls">
+    <div id="stick"><i></i></div>
+    <button id="dashButton">DASH</button>
+    <button id="fireButton">FIRE</button>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
