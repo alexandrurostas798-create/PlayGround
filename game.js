@@ -8,16 +8,12 @@
   const ctx = canvas.getContext('2d', { alpha: false });
 
   // ---------------------------------------------------------------------------
-  // World constants — one flat, checkered, studded baseplate floating in open
-  // sky. Nothing else.
+  // World constants — one plain green baseplate floating in open sky, with a
+  // single crash-test dummy standing in front of the player.
   // ---------------------------------------------------------------------------
-  const PLATE = 28;                       // half-size of the tiled area
-  const TILE = 2;                         // checker tile size
-  const SIDE = (PLATE * 2) / TILE;        // number of tiles per side
-  const RIM = 0.8;                        // frame width around the tiles
+  const PLATE = 28;                       // half-size of the green floor
+  const RIM = 0.8;                        // slim frame around the floor
   const EDGE = PLATE + RIM;
-  const STUD_R = 0.40;
-  const STUD_H = 0.30;
   const EYE = 1.65;
   const WALK_SPEED = 4.4;
   const SPRINT_SPEED = 7.4;
@@ -27,64 +23,21 @@
   const SPRINT_FOV = 74;
   const NEAR = 0.08;
   const LIMIT = PLATE - 0.2;
+  const PLAYER_R = 0.34;
+
+  // Dummy standing directly ahead of the spawn point (player starts at z=10.5).
+  const DUMMY = { x: 0, z: 4.3, r: 0.55 };
 
   const COLORS = {
     skyTop: '#a7bac7',
-    tileA: '#8ab27c',
-    tileB: '#7a9f6d',
-    rim: '#577a4f',
-    studSide: '#64895a',
-    studTop: '#95bb84'
+    floor: '#7fa973',
+    rim: '#69905f'
   };
+  const FLOOR_RGB = [127, 169, 115];
+  const RIM_RGB = [105, 144, 95];
   const FOG_RGB = [226, 234, 234];
-  const RAMP_STEPS = 16;
   const FOG_START = 13;
   const FOG_END = 54;
-
-  // Depth-fog colour ramps, precomputed once (avoids a full-screen fog pass).
-  function makeRamp(hex) {
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    const out = [];
-    for (let i = 0; i < RAMP_STEPS; i++) {
-      const t = i / (RAMP_STEPS - 1);
-      out.push('rgb(' + Math.round(r + (FOG_RGB[0] - r) * t) + ',' +
-        Math.round(g + (FOG_RGB[1] - g) * t) + ',' +
-        Math.round(b + (FOG_RGB[2] - b) * t) + ')');
-    }
-    return out;
-  }
-  const RAMP = {
-    tileA: makeRamp(COLORS.tileA),
-    tileB: makeRamp(COLORS.tileB),
-    rim: makeRamp(COLORS.rim),
-    studSide: makeRamp(COLORS.studSide),
-    studTop: makeRamp(COLORS.studTop)
-  };
-  function fogLevel(depth) {
-    let t = (depth - FOG_START) / (FOG_END - FOG_START);
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    t = t * t * (3 - 2 * t);
-    return Math.round(t * (RAMP_STEPS - 1));
-  }
-
-  // Pre-build tiles & studs (one stud centered on every tile).
-  const tiles = [];
-  const studs = [];
-  for (let iz = 0; iz < SIDE; iz++) {
-    for (let ix = 0; ix < SIDE; ix++) {
-      const x0 = -PLATE + ix * TILE;
-      const z0 = -PLATE + iz * TILE;
-      const cx = x0 + TILE / 2;
-      const cz = z0 + TILE / 2;
-      tiles.push({
-        x0, z0, x1: x0 + TILE, z1: z0 + TILE, cx, cz,
-        ramp: ((ix + iz) & 1) === 0 ? RAMP.tileA : RAMP.tileB
-      });
-      studs.push({ x: cx, z: cz });
-    }
-  }
 
   // Stylised clouds placed by world azimuth/elevation so the sky turns with you.
   const clouds = [
@@ -275,97 +228,273 @@
     }
   }
 
-  const visibleStuds = [];
-
-  function drawStud(s) {
-    const rb = s.rb, rt = s.rt;
-    const ryB = rb * 0.42, ryT = rt * 0.42;
-
-    // Contact shadow only for big, close studs
-    if (rb > 13) {
-      ctx.beginPath();
-      ctx.ellipse(s.bx + rb * 0.06, s.by + ryB * 0.25, rb * 1.03, ryB * 0.95, 0, 0, TAU);
-      ctx.fillStyle = 'rgba(43,72,40,0.18)';
-      ctx.fill();
+  // Screen-space depth-fog gradient for the flat floor. For a floor pixel below
+  // the horizon, view depth is  z = camY * focal / ((y - horizonY) * cosP), so
+  // the fog fade toward the horizon is a smooth vertical gradient with no tile
+  // seams or banding.
+  function floorFogGradient(baseRgb) {
+    const cosPNow = Math.cos(state.pitch);
+    const horizonY = H * 0.5 + focal * Math.tan(state.pitch);
+    const span = focal * camY / cosPNow;          // y - horizonY = span / depth
+    const yNear = horizonY + span / FOG_START;    // depth = FOG_START (base colour)
+    const yFar = horizonY + span / FOG_END;       // depth = FOG_END (full haze)
+    const total = yNear - horizonY;
+    const g = ctx.createLinearGradient(0, horizonY, 0, yNear);
+    const fogCss = 'rgb(' + FOG_RGB[0] + ',' + FOG_RGB[1] + ',' + FOG_RGB[2] + ')';
+    const tFar = (yFar - horizonY) / total;
+    g.addColorStop(0, fogCss);
+    g.addColorStop(tFar, fogCss);
+    const STOPS = 14;
+    for (let i = 1; i < STOPS; i++) {
+      const y = yFar + (yNear - yFar) * (i / STOPS);
+      const depth = span / (y - horizonY);
+      let t = (depth - FOG_START) / (FOG_END - FOG_START);
+      t = clamp(t, 0, 1);
+      t = t * t * (3 - 2 * t);
+      const r = Math.round(baseRgb[0] + (FOG_RGB[0] - baseRgb[0]) * t);
+      const gr = Math.round(baseRgb[1] + (FOG_RGB[1] - baseRgb[1]) * t);
+      const b = Math.round(baseRgb[2] + (FOG_RGB[2] - baseRgb[2]) * t);
+      g.addColorStop((y - horizonY) / total, 'rgb(' + r + ',' + gr + ',' + b + ')');
     }
-
-    // Cylinder side (front skirt)
-    ctx.beginPath();
-    ctx.moveTo(s.tx - rt, s.ty);
-    ctx.lineTo(s.bx - rb, s.by);
-    ctx.ellipse(s.bx, s.by, rb, ryB, 0, Math.PI, 0, true);
-    ctx.lineTo(s.tx + rt, s.ty);
-    ctx.ellipse(s.tx, s.ty, rt, ryT, 0, 0, Math.PI, false);
-    ctx.closePath();
-    ctx.fillStyle = s.side;
-    ctx.fill();
-
-    // Top face
-    ctx.beginPath();
-    ctx.ellipse(s.tx, s.ty, rt, ryT, 0, 0, TAU);
-    ctx.fillStyle = s.top;
-    ctx.fill();
-
-    // Highlight only where it reads
-    if (rt > 4.5) {
-      ctx.beginPath();
-      ctx.ellipse(s.tx - rt * 0.16, s.ty - ryT * 0.2, rt * 0.56, ryT * 0.46, 0, 0, TAU);
-      ctx.fillStyle = 'rgba(255,255,255,0.14)';
-      ctx.fill();
-    }
+    g.addColorStop(1, 'rgb(' + baseRgb[0] + ',' + baseRgb[1] + ',' + baseRgb[2] + ')');
+    return g;
   }
 
-  function drawBaseplate(tanX, tanY) {
-    // Frame strips around the tiled area (fog-tinted by distance).
-    camSpace(0, 0, -PLATE - RIM * 0.5, TMP);
-    fillFloorQuad(-EDGE, -EDGE, EDGE, -PLATE, 0, RAMP.rim[fogLevel(TMP.z)]);
-    camSpace(0, 0, PLATE + RIM * 0.5, TMP);
-    fillFloorQuad(-EDGE, PLATE, EDGE, EDGE, 0, RAMP.rim[fogLevel(TMP.z)]);
-    camSpace(-PLATE - RIM * 0.5, 0, 0, TMP);
-    fillFloorQuad(-EDGE, -PLATE, -PLATE, PLATE, 0, RAMP.rim[fogLevel(TMP.z)]);
-    camSpace(PLATE + RIM * 0.5, 0, 0, TMP);
-    fillFloorQuad(PLATE, -PLATE, EDGE, PLATE, 0, RAMP.rim[fogLevel(TMP.z)]);
+  function drawFloor() {
+    // One solid green sheet (inside) plus a slim darker rim around it. Both are
+    // single clipped quads filled with a depth-fog gradient — no checker, no
+    // studs, no seams.
+    fillFloorQuad(-EDGE, -EDGE, EDGE, EDGE, 0, floorFogGradient(RIM_RGB));
+    fillFloorQuad(-PLATE, -PLATE, PLATE, PLATE, 0, floorFogGradient(FLOOR_RGB));
+  }
 
-    // Checker tiles — slightly overlapped so no background shows through seams.
-    const E = 0.012;
-    for (let i = 0; i < tiles.length; i++) {
-      const t = tiles[i];
-      camSpace(t.cx, 0, t.cz, TMP);
-      if (TMP.z < -3) continue;
-      if (TMP.z > 2.5) {
-        if (TMP.x > TMP.z * tanX + 3 || TMP.x < -TMP.z * tanX - 3) continue;
-        if (TMP.y > TMP.z * tanY + 3 || TMP.y < -TMP.z * tanY - 3) continue;
+  // ---------------------------------------------------------------------------
+  // Crash-test dummy — an articulated yellow figure built from shaded balls and
+  // capsule limbs, projected with the same camera and painter-sorted.
+  // ---------------------------------------------------------------------------
+  const DUMMY_PAL = {
+    body: { light: '#ffe391', base: '#f7c03c', dark: '#cf9222', edge: '#40331a' },
+    joint: { light: '#6d7482', base: '#3c414b', dark: '#22252b', edge: '#17191d' },
+    boot: { light: '#5b6270', base: '#353a43', dark: '#1d2025', edge: '#131519' }
+  };
+  const dummy = { leanX: 0, leanZ: 0, velX: 0, velZ: 0, lastHit: -10 };
+  const parts = [];
+
+  // Dummy-local -> world, applying the small lean around the feet.
+  function dw(ux, uy, uz) {
+    return [DUMMY.x + ux + dummy.leanX * uy, uy, DUMMY.z + uz + dummy.leanZ * uy];
+  }
+
+  // How squarely the dummy's front (+Z) faces the camera: 1 = face on, 0 = side.
+  function facingFactor(px, pz) {
+    const dx = camX - px, dz = camZ - pz;
+    const d = Math.hypot(dx, dz);
+    return d > 0.0001 ? dz / d : 0;
+  }
+
+  function drawBall(sx, sy, r, palName) {
+    const p = DUMMY_PAL[palName];
+    const g = ctx.createRadialGradient(sx - r * 0.36, sy - r * 0.42, r * 0.06, sx, sy, r * 1.05);
+    g.addColorStop(0, p.light);
+    g.addColorStop(0.5, p.base);
+    g.addColorStop(1, p.dark);
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, TAU);
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.2, Math.min(4.5, r * 0.11));
+    ctx.strokeStyle = p.edge;
+    ctx.stroke();
+  }
+
+  function drawFace(sx, sy, r, facing) {
+    if (facing < 0.12) return;
+    const w = Math.max(0.24, facing);
+    const vw = r * 0.62 * w;
+    const vh = r * 0.23;
+    const vx = sx, vy = sy - r * 0.04;
+    ctx.beginPath();
+    ctx.ellipse(vx, vy, vw, vh, 0, 0, TAU);
+    ctx.fillStyle = '#24272d';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, r * 0.035);
+    ctx.strokeStyle = 'rgba(15,17,20,0.6)';
+    ctx.stroke();
+    // Bright sensor eyes
+    const ew = Math.max(1, vw * 0.24), eh = Math.max(1.2, vh * 0.4);
+    ctx.fillStyle = '#a9ecff';
+    ctx.beginPath();
+    ctx.ellipse(vx - vw * 0.39, vy, ew, eh, 0, 0, TAU);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(vx + vw * 0.39, vy, ew, eh, 0, 0, TAU);
+    ctx.fill();
+  }
+
+  function drawTarget(cx, cy, rx, ry) {
+    // Outer dark ring
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU);
+    ctx.fillStyle = '#282b31';
+    ctx.fill();
+    // Calibration quadrants (white / orange) clipped to an ellipse
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * 0.82, ry * 0.82, 0, 0, TAU);
+    ctx.clip();
+    ctx.fillStyle = '#fff6e4';
+    ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
+    ctx.fillStyle = '#ee7a33';
+    ctx.fillRect(cx - rx, cy - ry, rx, ry);
+    ctx.fillRect(cx, cy, rx, ry);
+    ctx.fillStyle = '#282b31';
+    ctx.fillRect(cx - rx * 0.035, cy - ry, rx * 0.07, ry * 2);
+    ctx.fillRect(cx - rx, cy - ry * 0.035, rx * 2, ry * 0.07);
+    ctx.restore();
+  }
+
+  function drawLimb(x1, y1, r1, x2, y2, r2, palName) {
+    const p = DUMMY_PAL[palName];
+    const avgR = (r1 + r2) * 0.5;
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    ctx.lineCap = 'round';
+    // Dark contour
+    ctx.strokeStyle = p.edge;
+    ctx.lineWidth = avgR * 2 + Math.max(1.5, Math.min(4.5, avgR * 0.13));
+    ctx.beginPath();
+    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    ctx.stroke();
+    // Shaded body (cylindrical gradient lit from the upper-left)
+    let nx = 0, ny = -1;
+    if (len > 0.001) { nx = -dy / len; ny = dx / len; }
+    if (nx * -0.55 + ny * -0.83 < 0) { nx = -nx; ny = -ny; }
+    const mx = (x1 + x2) * 0.5, my = (y1 + y2) * 0.5;
+    const g = ctx.createLinearGradient(mx + nx * avgR, my + ny * avgR, mx - nx * avgR, my - ny * avgR);
+    g.addColorStop(0, p.light);
+    g.addColorStop(0.46, p.base);
+    g.addColorStop(1, p.dark);
+    ctx.strokeStyle = g;
+    ctx.lineWidth = avgR * 2;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+
+  function pushBall(w, r, palName, bias, facing) {
+    camSpace(w[0], w[1], w[2], P0);
+    const z = P0.z;
+    if (z < NEAR + 0.12) return;
+    const rs = focal * r / z;
+    const sx = W * 0.5 + P0.x * focal / z;
+    const sy = H * 0.5 - P0.y * focal / z;
+    if (rs < 0.35 || sx < -rs - 40 || sx > W + rs + 40 || sy < -rs - 40 || sy > H + rs + 40) return;
+    const isHead = facing !== undefined;
+    parts.push({
+      z: z - (bias || 0),
+      draw() {
+        drawBall(sx, sy, rs, palName);
+        if (isHead && rs > 3) drawFace(sx, sy, rs, facing);
       }
-      fillFloorQuad(t.x0 - E, t.z0 - E, t.x1 + E, t.z1 + E, 0, t.ramp[fogLevel(TMP.z)]);
+    });
+  }
+
+  function pushLimb(w1, w2, r, palName, bias, withTarget) {
+    camSpace(w1[0], w1[1], w1[2], P0);
+    camSpace(w2[0], w2[1], w2[2], P1);
+    let x1 = P0.x, y1 = P0.y, z1 = P0.z;
+    let x2 = P1.x, y2 = P1.y, z2 = P1.z;
+    if (z1 < NEAR && z2 < NEAR) return;
+    if (z1 < NEAR || z2 < NEAR) {
+      const t = (NEAR - z1) / (z2 - z1);
+      if (z1 < NEAR) { x1 += (x2 - x1) * t; y1 += (y2 - y1) * t; z1 = NEAR; }
+      else { x2 += (x1 - x2) * t; y2 += (y1 - y2) * t; z2 = NEAR; }
+    }
+    const r1 = Math.min(focal * r / Math.max(z1, NEAR), 520);
+    const r2 = Math.min(focal * r / Math.max(z2, NEAR), 520);
+    const sx1 = W * 0.5 + x1 * focal / z1, sy1 = H * 0.5 - y1 * focal / z1;
+    const sx2 = W * 0.5 + x2 * focal / z2, sy2 = H * 0.5 - y2 * focal / z2;
+    const margin = Math.max(r1, r2) + 40;
+    if ((sx1 < -margin && sx2 < -margin) || (sx1 > W + margin && sx2 > W + margin)) return;
+    if ((sy1 < -margin && sy2 < -margin) || (sy1 > H + margin && sy2 > H + margin)) return;
+    const zMid = (z1 + z2) * 0.5;
+
+    let target = null;
+    if (withTarget) {
+      const cw = dw(0, 1.38, 0.272);
+      const facing = facingFactor(cw[0], cw[2]);
+      camSpace(cw[0], cw[1], cw[2], TMP);
+      if (facing > 0.12 && TMP.z > NEAR + 0.15) {
+        const tr = focal * 0.15 / TMP.z;
+        target = {
+          x: W * 0.5 + TMP.x * focal / TMP.z,
+          y: H * 0.5 - TMP.y * focal / TMP.z,
+          rx: tr * (0.22 + 0.78 * facing),
+          ry: tr
+        };
+      }
     }
 
-    // Studs (collect visible ones, paint far to near)
-    visibleStuds.length = 0;
-    for (let i = 0; i < studs.length; i++) {
-      const st = studs[i];
-      camSpace(st.x, 0, st.z, P0);
-      if (P0.z < 0.3) continue;
-      if (P0.x > P0.z * tanX + 1.4 || P0.x < -P0.z * tanX - 1.4) continue;
-      if (P0.y > P0.z * tanY + 1.4 || P0.y < -P0.z * tanY - 1.4) continue;
-      const rb = focal * STUD_R / P0.z;
-      if (rb < 0.45) continue;
-      camSpace(st.x, STUD_H, st.z, P1);
-      if (P1.z < NEAR + 0.02) continue;
-      const lv = fogLevel(P0.z);
-      visibleStuds.push({
-        bx: W * 0.5 + P0.x * focal / P0.z,
-        by: H * 0.5 - P0.y * focal / P0.z,
-        rb,
-        tx: W * 0.5 + P1.x * focal / P1.z,
-        ty: H * 0.5 - P1.y * focal / P1.z,
-        rt: focal * STUD_R / P1.z,
-        depth: P0.z,
-        side: RAMP.studSide[lv],
-        top: RAMP.studTop[lv]
-      });
+    parts.push({
+      z: zMid - (bias || 0),
+      draw() {
+        drawLimb(sx1, sy1, r1, sx2, sy2, r2, palName);
+        if (target) drawTarget(target.x, target.y, target.rx, target.ry);
+      }
+    });
+  }
+
+  function drawDummyShadow() {
+    camSpace(DUMMY.x, 0, DUMMY.z, P0);
+    if (P0.z < 0.45) return;
+    const horiz = Math.hypot(camX - DUMMY.x, camZ - DUMMY.z);
+    const squash = clamp(camY / Math.max(0.7, horiz), 0.1, 1.25);
+    const rx = focal * 0.64 / P0.z;
+    const ry = rx * squash;
+    const sx = W * 0.5 + P0.x * focal / P0.z;
+    const sy = H * 0.5 - P0.y * focal / P0.z;
+    ctx.fillStyle = 'rgba(30,56,30,0.20)';
+    ctx.beginPath(); ctx.ellipse(sx, sy, rx, ry, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(30,56,30,0.17)';
+    ctx.beginPath(); ctx.ellipse(sx, sy, rx * 0.58, ry * 0.58, 0, 0, TAU); ctx.fill();
+  }
+
+  function drawDummy() {
+    if (Math.abs(camX - DUMMY.x) > 60 || Math.abs(camZ - DUMMY.z) > 60) return;
+    // Lie the shadow on the floor first, then sort & paint the body parts.
+    drawDummyShadow();
+    parts.length = 0;
+    const facing = facingFactor(DUMMY.x, DUMMY.z);
+
+    // Legs, boots & knees (thighs tuck up into the torso capsule)
+    for (let s = -1; s <= 1; s += 2) {
+      pushLimb(dw(s * 0.14, 0.98, 0), dw(s * 0.145, 0.57, 0.015), 0.105, 'body');
+      pushLimb(dw(s * 0.145, 0.57, 0.015), dw(s * 0.135, 0.18, 0), 0.088, 'body');
+      pushBall(dw(s * 0.145, 0.57, 0.015), 0.086, 'joint', 0.05);
+      pushLimb(dw(s * 0.135, 0.085, 0.02), dw(s * 0.135, 0.085, 0.27), 0.09, 'boot', 0.02);
     }
-    visibleStuds.sort((a, b) => b.depth - a.depth);
-    for (let i = 0; i < visibleStuds.length; i++) drawStud(visibleStuds[i]);
+
+    // Torso (with chest target) and neck
+    pushLimb(dw(0, 1.17, 0), dw(0, 1.43, 0), 0.26, 'body', 0, true);
+    pushLimb(dw(0, 1.64, 0), dw(0, 1.77, 0), 0.078, 'joint', 0.03);
+
+    // Arms
+    for (let s = -1; s <= 1; s += 2) {
+      const sh = dw(s * 0.35, 1.47, 0);
+      const el = dw(s * 0.47, 1.20, 0.035);
+      const wr = dw(s * 0.50, 0.93, 0.09);
+      pushBall(dw(s * 0.33, 1.50, 0), 0.10, 'joint', 0.05);
+      pushLimb(sh, el, 0.084, 'body');
+      pushBall(el, 0.082, 'joint', 0.06);
+      pushLimb(el, wr, 0.074, 'body');
+      pushBall(dw(s * 0.505, 0.86, 0.105), 0.092, 'body', 0.03);
+    }
+
+    // Head with visor face
+    pushBall(dw(0, 1.975, 0), 0.25, 'body', 0, facing);
+
+    parts.sort((a, b) => b.z - a.z);
+    for (let i = 0; i < parts.length; i++) parts[i].draw();
   }
 
   function render() {
@@ -375,8 +504,6 @@
     cosY = Math.cos(state.yaw); sinY = Math.sin(state.yaw);
     cosP = Math.cos(state.pitch); sinP = Math.sin(state.pitch);
     focal = (H * 0.5) / Math.tan((state.fov * Math.PI / 180) * 0.5);
-    const tanX = (W * 0.5) / focal;
-    const tanY = (H * 0.5) / focal;
 
     ctx.save();
     if (Math.abs(state.roll) > 0.0002) {
@@ -385,7 +512,8 @@
       ctx.translate(-W * 0.5, -H * 0.5);
     }
     drawSky();
-    drawBaseplate(tanX, tanY);
+    drawFloor();
+    drawDummy();
     ctx.restore();
   }
 
@@ -433,6 +561,23 @@
       gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
       src.connect(filt); filt.connect(gain); gain.connect(audioCtx.destination);
       src.start(t);
+    } catch (_) { /* audio is optional */ }
+  }
+
+  function playThud(strength) {
+    if (!soundOn || !audioCtx || audioCtx.state !== 'running') return;
+    try {
+      const t = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(130, t);
+      osc.frequency.exponentialRampToValueAtTime(52, t + 0.13);
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.2 * strength, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.17);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(t); osc.stop(t + 0.19);
     } catch (_) { /* audio is optional */ }
   }
 
@@ -658,6 +803,38 @@
     else if (nz < -LIMIT) { nz = -LIMIT; if (state.vz < 0) state.vz = 0; }
     state.px = nx; state.pz = nz;
 
+    // Dummy collision — blocks the player and rocks the dummy on impact.
+    const minDist = DUMMY.r + PLAYER_R;
+    const ddx = state.px - DUMMY.x, ddz = state.pz - DUMMY.z;
+    const ddist = Math.hypot(ddx, ddz);
+    if (ddist < minDist) {
+      let nxv, nzv;
+      if (ddist > 0.0001) { nxv = ddx / ddist; nzv = ddz / ddist; }
+      else { nxv = 0; nzv = 1; }
+      state.px = DUMMY.x + nxv * minDist;
+      state.pz = DUMMY.z + nzv * minDist;
+      const vn = state.vx * nxv + state.vz * nzv;
+      if (vn < 0) {
+        state.vx -= vn * nxv;
+        state.vz -= vn * nzv;
+        const impact = -vn;
+        if (impact > 0.35) {
+          dummy.velX += -nxv * impact * 0.085;
+          dummy.velZ += -nzv * impact * 0.085;
+          if (impact > 1.9 && state.time - dummy.lastHit > 0.3) {
+            dummy.lastHit = state.time;
+            playThud(clamp(impact / 4.5, 0.35, 1));
+          }
+        }
+      }
+    }
+
+    // Spring the dummy back upright after a bump.
+    dummy.velX += (-55 * dummy.leanX - 4.0 * dummy.velX) * dt;
+    dummy.velZ += (-55 * dummy.leanZ - 4.0 * dummy.velZ) * dt;
+    dummy.leanX = clamp(dummy.leanX + dummy.velX * dt, -0.32, 0.32);
+    dummy.leanZ = clamp(dummy.leanZ + dummy.velZ * dt, -0.32, 0.32);
+
     const speed = Math.hypot(state.vx, state.vz);
 
     // Jump physics
@@ -722,6 +899,7 @@
   // Small debug hook (useful for automated checks; harmless in play).
   window.__baseplate = {
     state,
+    dummy,
     get started() { return started; },
     get locked() { return pointerLocked; }
   };
